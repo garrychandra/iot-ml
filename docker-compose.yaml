@@ -1,0 +1,96 @@
+version: "3.8"
+
+networks:
+  weathernet:
+    name: weathernet
+volumes:
+  weather_namenode:
+  weather_datanode:
+
+services:
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: weather-namenode
+    restart: unless-stopped
+    environment:
+      - CLUSTER_NAME=weather
+      - CORE_CONF_fs_defaultFS=hdfs://weather-namenode:9000
+      - TZ=Asia/Jakarta
+    ports:
+      - "9870:9870"      # NameNode Web UI
+      - "9000:9000"      # HDFS RPC (fs.defaultFS)
+    volumes:
+      - weather_namenode:/hadoop/dfs/name
+      - /srv/data/weather:/project
+      - /srv/data/weather/incoming:/srv/data/weather/incoming
+    networks:
+      - weathernet
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: weather-datanode
+    restart: unless-stopped
+    environment:
+      - CLUSTER_NAME=weather
+      - CORE_CONF_fs_defaultFS=hdfs://weather-namenode:9000
+    ports:
+      - "9864:9864"      # DataNode Web UI
+      - "9866:9866"
+    volumes:
+      - weather_datanode:/hadoop/dfs/data
+      - /srv/data/weather:/project
+    depends_on:
+      - namenode
+    networks:
+      - weathernet
+
+  spark-master:
+    image: apache/spark:3.5.0
+    container_name: weather-spark-master
+    command: >
+      /bin/bash -c "/opt/spark/sbin/start-master.sh && tail -f /opt/spark/logs/spark--org.apache.spark.deploy.master*.out"
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+    ports:
+      - "8088:8080"      # Spark master web UI
+      - "7077:7077"      # Spark cluster port
+    volumes:
+      - /srv/data/weather:/project
+    networks:
+      - weathernet
+    depends_on:
+      - namenode
+      - datanode
+
+  spark-worker:
+    image: apache/spark:3.5.0
+    container_name: weather-spark-worker
+    command: >
+      /bin/bash -c "/opt/spark/sbin/start-worker.sh spark://weather-spark-master:7077 && tail -f /opt/spark/logs/spark--org.apache.spark.deploy.worker*.out"
+    environment:
+      - SPARK_NO_DAEMONIZE=true
+      - SPARK_WORKER_MEMORY=2G
+      - SPARK_WORKER_CORES=2
+    ports:
+      - "8089:8081"      # Spark worker web UI
+    volumes:
+      - /srv/data/weather:/project
+    networks:
+      - weathernet
+    depends_on:
+      - spark-master
+
+
+  jupyter:
+    image: jupyter/pyspark-notebook:latest
+    container_name: weather-jupyter
+    restart: unless-stopped
+    ports:
+      - "8888:8888"      # Jupyter UI
+    volumes:
+      - /srv/data/weather/notebooks:/home/jovyan/work
+      - /srv/data/weather:/project
+    networks:
+      - weathernet
+    depends_on:
+      - spark-master
